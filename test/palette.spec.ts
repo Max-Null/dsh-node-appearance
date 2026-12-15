@@ -312,3 +312,68 @@ describe('step-process group headers', () => {
     expect(headerPadAt).toBeGreaterThan(sharedAt)
   })
 })
+
+describe('Timeline and computer-use rows (DSH 0.3.0-rc.2)', () => {
+  const flow = '[data-chat-flow-kind="tool-call"]'
+  const task = `${flow} .timeline-tool-update > [data-disclosure-header]`
+  const program = (tool: string) => `${flow} [data-program-call="${tool}"] > div > [data-disclosure-header]`
+  const action = `${flow} [data-tool="cua"][data-state]`
+
+  it('reuses the task and execute palettes without reclassifying file reads', () => {
+    expect(TOOL_CATEGORIES.task).toEqual(expect.arrayContaining([
+      'timeline_tree', 'timeline_tasks', 'timeline_read', 'timeline_pull', 'timeline_reply',
+    ]))
+    expect(TOOL_CATEGORIES.task).not.toContain('read')
+    expect(TOOL_CATEGORIES.execute).toEqual(expect.arrayContaining(['cua_run_code', 'cua', 'run_code']))
+  })
+
+  it('paints only the direct headers and action row, not the outer containers', () => {
+    const shared = buildCss({}).match(/([^}]+)\{\s*box-shadow: inset 3px 0 0 var\(--ncolor-accent\);/)
+    const targets = shared?.[1]?.split(',').map(selector => selector.trim()) ?? []
+    expect(targets).toContain(`${flow} [data-tool][data-variant]`)
+    expect(targets.filter(target => /data-program-call|timeline-|data-tool="cua"/.test(target)).sort())
+      .toEqual([task, program('run_code'), program('cua_run_code'), action].sort())
+  })
+
+  it('applies category colors to headers even when an override is invalid', () => {
+    const css = buildCss({ colors: { task: '#112233', execute: '#445566' }, toolColors: { timeline_tasks: 'oops' } })
+    expect(css).toContain(`${task} { --ncolor-accent: #112233; }`)
+    expect(css).toContain(`${program('cua_run_code')} { --ncolor-accent: #445566; }`)
+    expect(css).toContain('[data-tool="cua"] { --ncolor-accent: #445566; }')
+  })
+
+  it('shares overrides between a program and its source, not with nested actions', () => {
+    const toolColors = { timeline_tasks: '#111111', run_code: '#222222', cua_run_code: '#333333', cua: '#444444' }
+    const css = buildCss({ toolColors })
+    for (const [tool, color] of Object.entries(toolColors)) {
+      expect(css).toContain(`[data-tool="${tool}"] { --ncolor-accent: ${color}; }`)
+    }
+    expect(css).toContain(`${task} { --ncolor-accent: #111111; }`)
+    expect(css).toContain(`${program('run_code')} { --ncolor-accent: #222222; }`)
+    expect(css).toContain(`${program('cua_run_code')} { --ncolor-accent: #333333; }`)
+    expect(css).toContain(`[data-tool="read"] { --ncolor-accent: ${DEFAULT_COLORS.file}; }`)
+  })
+})
+
+describe('workflow-run progress block', () => {
+  const root = '[data-chat-flow-kind="workflow-run"] [data-workflow-run]'
+  const tool = '[data-chat-flow-kind="tool-call"] [data-tool="workflow"]'
+
+  it.each([
+    [{}, DEFAULT_COLORS.agent],
+    [{ colors: { agent: '#010203' } }, '#010203'],
+    [{ colors: { agent: '#010203' }, toolColors: { workflow: '#abcdef' } }, '#abcdef'],
+    [{ colors: { agent: '#010203' }, toolColors: { workflow: 'oops' } }, '#010203'],
+  ] as const)('keeps the run and its tool row in sync for %j', (settings, color) => {
+    const css = buildCss(settings)
+    for (const selector of [tool, root]) expect(css).toContain(`${selector} { --ncolor-accent: ${color}; }`)
+  })
+
+  it('paints one rail on the full-width panel without indenting phases and members again', () => {
+    const css = buildCss({})
+    const shared = css.match(/([^}]+)\{\s*box-shadow: inset 3px 0 0 var\(--ncolor-accent\);/)
+    const targets = shared?.[1]?.split(',').map(selector => selector.trim()) ?? []
+    expect(targets.filter(target => /workflow|data-phase-|data-member-/.test(target))).toEqual([root])
+    expect(css).toContain(`${root} { box-sizing: border-box; }`)
+  })
+})

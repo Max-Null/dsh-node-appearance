@@ -101,6 +101,33 @@ describe('askCardModel 选项还原', () => {
   })
 })
 
+describe('askCardModel 推荐选项配对', () => {
+  function answered(options: string[], selected: string[]) {
+    const args = JSON.stringify({ questions: [{ id: 'q', question: '选择', multi_select: true, options }] })
+    return askCardModel(settled(args, [{ id: 'q', selected, custom: '补充' }])).questions[0]!
+  }
+
+  it('separates recommendation from selection and preserves the submitted values', () => {
+    const question = answered(['审查 (Recommended)', '跳过', '检查（推荐）'], ['审查', '跳过'])
+    expect(question).toMatchObject({ multiSelect: true, selected: ['审查', '跳过'], custom: '补充' })
+    expect(question.options).toMatchObject([
+      { displayLabel: '审查', recommended: true, chosen: true },
+      { displayLabel: '跳过', recommended: false, chosen: true },
+      { displayLabel: '检查', recommended: true, chosen: false },
+    ])
+  })
+
+  it.each([
+    [['A', 'A (Recommended)'], ['A'], ['A']],
+    [['A', 'A (Recommended)'], ['A (Recommended)'], ['A (Recommended)']],
+    [['A (推荐)', 'A（recommended）', 'B（推荐）', 'C', 'C'], ['A', 'B', 'C'], ['B（推荐）']],
+    [['A (Recommended)', 'A (推荐) 详情'], ['A (Recomm', 'A (推荐)'], []],
+  ])('only matches unique, whole answer labels: %j / %j', (options, selected, expected) => {
+    const chosen = answered(options, selected).options.filter(option => option.chosen)
+    expect(chosen.map(option => option.label)).toEqual(expected)
+  })
+})
+
 describe('askCardModel 状态与降级', () => {
   it('reports a running call as pending with its options visible', () => {
     const model = askCardModel(running(ARGS))

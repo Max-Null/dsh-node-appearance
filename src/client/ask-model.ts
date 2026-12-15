@@ -14,11 +14,20 @@
 
 /** 模型给出的一个可选项。 */
 export interface AskOption {
-  /** 选项文本；同时是被 `selected` 回传的那个值。 */
+  /** 调用参数里的原始选项文本（推荐后缀也留着），精确配对与 key 用它。 */
   label: string
+  /** 展示文本：去掉 DSH 会从 `selected` 里剥掉的尾部推荐后缀。 */
+  displayLabel: string
+  /** 原始 label 是否带推荐后缀；卡片据此显示中文推荐徽标。 */
+  recommended: boolean
   /** 选项下方的补充说明，模型没给时为空。 */
   description: string
+  /** 是否被这次回答选中；由下面的配对规则唯一确定。 */
+  chosen: boolean
 }
+
+/** 读参数阶段的选项：配对前还没有 chosen。 */
+type RawOption = Omit<AskOption, 'chosen'>
 
 /** 一个问题：全部选项 + 实际回答。 */
 export interface AskQuestion {
@@ -32,7 +41,7 @@ export interface AskQuestion {
   multiSelect: boolean
   /** 模型当时给出的全部选项；调用没带选项时为空数组。 */
   options: AskOption[]
-  /** 被选中的选项文本，按回答记录的顺序。 */
+  /** 回传的已选值原文，按回答记录的顺序（推荐项可能已被 DSH 剥掉后缀）。 */
   selected: string[]
   /** 直接输入的文本答案（没选选项或额外补充时）。 */
   custom: string
@@ -116,22 +125,35 @@ interface RawQuestion {
   header: string
   detail: string
   multiSelect: boolean
-  options: AskOption[]
+  options: RawOption[]
 }
 
-function readOptions(value: unknown): AskOption[] {
+/**
+ * DSH Web 提问面板提交时会把推荐选项的尾缀剥掉再放进 `selected`。
+ * 词表照抄官方 `parseRecommendedLabel`：半/全角括号、中英文、大小写不敏感，
+ * 且只认字符串末尾（前后的空白一并剥掉）。不能用更宽的正则：`(Recommended)`
+ * 出现在句中、或被截掉一半时都不是推荐标记。
+ */
+const RECOMMENDED_SUFFIX = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i
+
+function readOption(label: string, description: string): RawOption {
+  const displayLabel = label.replace(RECOMMENDED_SUFFIX, '') || label
+  return { label, displayLabel, recommended: displayLabel !== label, description }
+}
+
+function readOptions(value: unknown): RawOption[] {
   if (!Array.isArray(value)) return []
-  const options: AskOption[] = []
+  const options: RawOption[] = []
   for (const item of value) {
     if (typeof item === 'string') {
       // 宽容形态：模型偶尔直接给字符串数组而不是 {label} 对象。
-      if (item !== '') options.push({ label: item, description: '' })
+      if (item !== '') options.push(readOption(item, ''))
       continue
     }
     if (!isRecord(item)) continue
     const label = text(item.label)
     if (label === '') continue
-    options.push({ label, description: text(item.description) })
+    options.push(readOption(label, text(item.description)))
   }
   return options
 }
@@ -150,7 +172,8 @@ function readQuestions(argsRaw: string): RawQuestion[] | null {
       question,
       header: text(item.header),
       detail: text(item.detail),
-      multiSelect: item.multiSelect === true,
+      // 工具 schema 原文是 snake_case 的 multi_select；camelCase 是旧调用/夹具的形态。
+      multiSelect: item.multiSelect === true || item.multi_select === true,
       options: readOptions(item.options),
     })
   }
@@ -182,6 +205,18 @@ function readAnswers(resultText: string | null): RawAnswer[] | null {
 /** 调用参数：运行中取 block 自身，结算后取结算节点的调用头。 */
 function argsRawOf(block: AskToolBlock): string {
   return 'kind' in block ? block.call?.argsRaw ?? '' : block.argsRaw ?? ''
+}
+
+// 对齐 QuestionComposer.recordedOptionLabel：先精确匹配，再尝试去掉推荐尾缀的文本。
+// 同一层有多个候选时，历史记录不足以区分，不额外猜选一项。
+function markChoices(options: readonly RawOption[], selected: readonly string[]): AskOption[] {
+  const chosen = new Set<RawOption>()
+  for (const value of selected) {
+    const exact = options.filter(option => option.label === value)
+    const matches = exact.length ? exact : options.filter(option => option.displayLabel === value)
+    if (matches.length === 1 && matches[0]) chosen.add(matches[0])
+  }
+  return options.map(option => ({ ...option, chosen: chosen.has(option) }))
 }
 
 /**
@@ -235,9 +270,11 @@ export function askCardModel(block: AskToolBlock): AskCardModel {
   }
   const questions: AskQuestion[] = raw.map(question => {
     const answer = byId.get(question.id)
+    const selected = answer?.selected ?? []
     return {
       ...question,
-      selected: answer?.selected ?? [],
+      options: markChoices(question.options, selected),
+      selected,
       custom: answer?.custom ?? '',
     }
   })

@@ -37,10 +37,10 @@ export interface NodeAppearanceSettings {
 export const DEFAULT_COLORS: NodeAppearanceColors = {
   search: '#3b82f6', // blue — web_search / web_fetch
   agent: '#a855f7', // purple — subagent / workflow / send_message …
-  execute: '#f59e0b', // amber — bash / pwsh / run_code / terminal_*
+  execute: '#f59e0b', // amber — bash / pwsh / run_code / cua_run_code / cua / terminal_*
   file: '#22c55e', // green — read / write / edit / glob / grep
   deliver: '#06b6d4', // cyan — present 交付文件行。独立于 file：生成文件的那些行与交付行常在同一轮同屏出现，共用绿色分不清谁是谁（用户反馈）
-  task: '#ec4899', // pink — todo_write / goal / job_* / schedule_*
+  task: '#ec4899', // pink — todo_write / goal / job_* / schedule_* / timeline_*
   ask: '#65a30d', // lime — ask_user_question 提问卡（取作 --ask-accent；色相落在 execute 琥珀与 file 绿之间的空档，与 search 的蓝区分开）
   command: '#f97316', // orange — /command nodes
   thinking: '#c4b5fd', // light purple — Think rows
@@ -55,10 +55,10 @@ export const DEFAULT_COLORS: NodeAppearanceColors = {
 export const TOOL_CATEGORIES: Record<Exclude<NodeCategory, 'command' | 'thinking' | 'context' | 'compaction' | 'summary' | 'steering'>, readonly string[]> = {
   search: ['web_search', 'web_fetch'],
   agent: ['subagent', 'subagent_acp', 'subagent_fork', 'send_message', 'interrupt_agent', 'list_agents', 'report', 'workflow'],
-  execute: ['bash', 'pwsh', 'run_code', 'terminal_open', 'terminal_close', 'terminal_list', 'terminal_read', 'terminal_send', 'terminal_signal', 'str_replace_editor'],
+  execute: ['bash', 'pwsh', 'run_code', 'cua_run_code', 'cua', 'terminal_open', 'terminal_close', 'terminal_list', 'terminal_read', 'terminal_send', 'terminal_signal', 'str_replace_editor'],
   file: ['read', 'write', 'edit', 'read_image', 'glob', 'grep'],
   deliver: ['present'],
-  task: ['todo_write', 'create_goal', 'get_goal', 'update_goal', 'job_kill', 'job_list', 'job_output', 'schedule_create', 'schedule_view', 'schedule_edit', 'schedule_list', 'exit_plan_mode'],
+  task: ['todo_write', 'create_goal', 'get_goal', 'update_goal', 'job_kill', 'job_list', 'job_output', 'schedule_create', 'schedule_view', 'schedule_edit', 'schedule_list', 'exit_plan_mode', 'timeline_tree', 'timeline_tasks', 'timeline_read', 'timeline_pull', 'timeline_reply'],
   ask: ['ask_user_question'],
   other: [],
 }
@@ -124,10 +124,25 @@ export const PROCESS_ACTIVITIES: Record<ProcessActivityKind, NodeCategory> = {
   tools: 'other',
 }
 
-/** Selector matching every tool row inside a tool-call node. */
-const TOOL_ROW = '[data-chat-flow-kind="tool-call"] [data-tool]'
-/** The ToolRow root itself (carries data-variant; the wrapper callRow does not). */
-const TOOL_ROW_ROOT = '[data-chat-flow-kind="tool-call"] [data-tool][data-variant]'
+const TOOL_FLOW = '[data-chat-flow-kind="tool-call"]'
+const TOOL_ROW = `${TOOL_FLOW} [data-tool]`
+// Standard ToolRow roots have a variant; CUA action rows publish state instead.
+const TOOL_ROW_ROOT = `${TOOL_ROW}[data-variant]`
+const CUA_ACTION_ROW = `${TOOL_FLOW} [data-tool="cua"][data-state]`
+
+// A workflow run is a separate chat node. Paint the panel once, not every phase/member.
+const WORKFLOW_RUN_ROOT = '[data-chat-flow-kind="workflow-run"] [data-workflow-run]'
+
+// Extra targets share the wire tool's resolved color. In DSH 0.3.0-rc.2,
+// TaskCard and ProgramCallRow need only their immediate DisclosureRow headers:
+// their bodies contain separate details and independently colored subcalls.
+const EXTRA_TOOL_TARGETS = new Map([
+  ['timeline_tasks', `${TOOL_FLOW} .timeline-tool-update > [data-disclosure-header]`],
+  ['run_code', `${TOOL_FLOW} [data-program-call="run_code"] > div > [data-disclosure-header]`],
+  ['cua_run_code', `${TOOL_FLOW} [data-program-call="cua_run_code"] > div > [data-disclosure-header]`],
+  ['workflow', WORKFLOW_RUN_ROOT],
+])
+
 /** Selector of the command node wrapper. */
 const COMMAND_ROW = '[data-chat-flow-kind="command"]'
 /** Selector of the Think reasoning row. */
@@ -213,8 +228,8 @@ function collapsedProcessHeader(activity?: ProcessActivityKind): string {
 const PROCESS_HEADER_OPEN = '[data-step-process] [data-process-activity][aria-expanded="true"]'
 
 /**
- * The rows that carry the accent rail + wash: the ToolRow root (not its wrapper
- * callRow — both carry data-tool, only the inner row carries data-variant),
+ * The rows that carry the accent rail + wash: tool rows and their extra targets
+ * (dedicated headers and the workflow-run progress root),
  * command nodes, Think rows, injected-context rows, the compaction marker,
  * tool-result rows, and a collapsed step-process group header. The collapsed
  * Turn summary bar is deliberately absent — see {@link TURN_SUMMARY}.
@@ -225,7 +240,8 @@ const PROCESS_HEADER_OPEN = '[data-step-process] [data-process-activity][aria-ex
  * with a matching padding-left so the rail never covers the row's leading icon.
  */
 const ACCENTED_ROWS = [
-  TOOL_ROW_ROOT, COMMAND_ROW, THINK_ROW, CONTEXT_ROW, COMPACTION_ROW, SYSTEM_PROMPT_ROW, TOOL_RESULT_ROW, collapsedProcessHeader(),
+  TOOL_ROW_ROOT, CUA_ACTION_ROW, ...EXTRA_TOOL_TARGETS.values(),
+  COMMAND_ROW, THINK_ROW, CONTEXT_ROW, COMPACTION_ROW, SYSTEM_PROMPT_ROW, TOOL_RESULT_ROW, collapsedProcessHeader(),
 ].join(',\n')
 
 /**
@@ -261,7 +277,7 @@ function attributeLiteral(value: string): string {
 
 /** One per-tool accent rule. */
 function toolRule(tool: string, color: string): string {
-  return `[data-chat-flow-kind="tool-call"] [data-tool="${attributeLiteral(tool)}"] { --ncolor-accent: ${color}; }`
+  return `${TOOL_FLOW} [data-tool="${attributeLiteral(tool)}"] { --ncolor-accent: ${color}; }`
 }
 
 /**
@@ -313,7 +329,10 @@ export function buildCss(settings: NodeAppearanceSettings | undefined): string {
   for (const [category, tools] of Object.entries(TOOL_CATEGORIES)) {
     const key = category as keyof typeof TOOL_CATEGORIES
     for (const tool of tools) {
-      lines.push(toolRule(tool, overrideFor(toolOverrides, tool) ?? colors[key]))
+      const color = overrideFor(toolOverrides, tool) ?? colors[key]
+      lines.push(toolRule(tool, color))
+      const target = EXTRA_TOOL_TARGETS.get(tool)
+      if (target !== undefined) lines.push(`${target} { --ncolor-accent: ${color}; }`)
     }
   }
 
@@ -357,6 +376,9 @@ export function buildCss(settings: NodeAppearanceSettings | undefined): string {
   background-color: color-mix(in srgb, var(--ncolor-accent) 8%, transparent);
   padding-left: 3px;
 }`)
+
+  // Keep the 3px padding inside WorkflowRunPanel's native width: 100%.
+  lines.push(`${WORKFLOW_RUN_ROOT} { box-sizing: border-box; }`)
 
   // Group headers lead with an icon, so their rail wants more air than the
   // shared 3px — at 3px the rail sits flush against the glyph and reads as a

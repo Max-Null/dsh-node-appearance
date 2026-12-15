@@ -2,8 +2,9 @@
  * 提问卡：接管 `ask_user_question` 的工具行。
  *
  * 官方转录卡只列**已选答案**，结算后就再也看不到当时还有哪些选项。本卡片
- * 用调用参数里的 `options` 把每个选项都渲染成一块，被选中的那块用插件色板
- * 里 ask 类别的强调色（默认蓝）反显并打勾。
+ * 用调用参数里的 `options` 把每个选项都渲染成一块，被选中的那块保留 ask
+ * 类别强调色（默认 lime）的描边与淡染并打勾；正文与勾改用主题语义前景色，
+ * 保证任意自定义强调色下深浅主题都读得清。配对规则见 ask-model.ts。
  *
  * 接管是 DSH 支持的机制（keyed slot 用不同 priority 遮蔽既有占用者，
  * 见 ui-slots 的 `register()`），代价是本文件要自己承担官方 ToolRow 的
@@ -43,9 +44,14 @@ function summaryText(model: AskCardModel, t: AskTranslate): string {
   return t('ask.answered', { answered, total })
 }
 
-/** 一行「未选/已选」选项块。 */
-function OptionRow({ label, description, chosen }: {
+/**
+ * 一行「未选/已选」选项块。
+ * `recommended` 只在模型原始选项带推荐尾缀时为真：label 已是剥掉尾缀的展示
+ * 文本，这里补一枚中文徽标。自定义输入复用本行时不带徽标。
+ */
+function OptionRow({ label, recommended = false, description, chosen }: {
   label: string
+  recommended?: boolean | undefined
   description?: string | undefined
   chosen: boolean
 }) {
@@ -55,7 +61,10 @@ function OptionRow({ label, description, chosen }: {
         {chosen && <IconCheckOutlineMedium />}
       </span>
       <span className={css.optionText}>
-        <span className={css.label}>{label}</span>
+        <span className={css.label}>
+          {label}
+          {recommended && <span className={css.recommended}>推荐</span>}
+        </span>
         {description !== undefined && description !== '' && (
           <span className={css.desc}>{description}</span>
         )}
@@ -84,9 +93,10 @@ function QuestionList({ model, t }: { model: AskCardModel; t: AskTranslate }) {
                 {question.options.map((option, optionIndex) => (
                   <OptionRow
                     key={`${String(optionIndex)}-${option.label}`}
-                    label={option.label}
+                    label={option.displayLabel}
+                    recommended={option.recommended}
                     description={option.description}
-                    chosen={question.selected.includes(option.label)}
+                    chosen={option.chosen}
                   />
                 ))}
                 {/* 直接输入的答案不在选项表里，单独补一块，否则这次回答会消失。 */}
